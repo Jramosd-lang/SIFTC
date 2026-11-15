@@ -242,6 +242,8 @@ Un rol sin permiso siempre recibe `403`, nunca `200` con arreglo vacio.
 | GET | `/api/v1/ic/configuracion/versiones` | Administrador | Historial de versiones. |
 | POST | `/api/v1/ic/configuracion/versiones` | Administrador | Crear version. |
 | GET | `/api/v1/exportar` | Admin, Data Steward, Analista, Gerente, Auditor (ranking); los seis (serie) | Exportar ranking o serie a CSV. |
+| WS | `/hubs/cotizaciones` | Todos | Hub SignalR del ticker en tiempo real (HU-BE-04). |
+| POST | `/api/v1/tiempo-real/emisiones-prueba` | Administrador | Emision de prueba para la prueba de carga; apagada por defecto. |
 
 ---
 
@@ -566,7 +568,7 @@ No modifica la base. La configuracion real del IC se hace en `/api/v1/ic/configu
 - Rol: solo Analista financiero.
 - Sin body.
 - El aprobador se toma del JWT.
-- `204`: aprobado y publicado.
+- `204`: aprobado y publicado. Ademas se difunde el estado nuevo por `/hubs/cotizaciones` con motivo `lote-publicado` (ver 3.22). Si la difusion falla, la aprobacion se mantiene y el error queda en el log.
 - `403`: rol incorrecto o el mismo analista ejecuto el lote.
 - `404`: lote inexistente.
 - `409`: ya fue decidido o no admite la operacion.
@@ -717,6 +719,23 @@ curl "https://siftc.onrender.com/api/v1/exportar?tipo=ranking&formato=csv&sector
   -o ranking.csv
 ```
 
+### 3.22 Hub SignalR /hubs/cotizaciones
+
+- HU-BE-04. Guia completa para el frontend: [TIEMPO_REAL_COTIZACIONES.md](TIEMPO_REAL_COTIZACIONES.md).
+- Autenticado, los seis roles. El JWT va en `?access_token=` (el cliente SignalR lo agrega con `accessTokenFactory`).
+- Solo el servidor envia. Evento unico: `cotizaciones`, con `ActualizacionCotizacionesDto`.
+- Al conectar o reconectar, el cliente recibe el estado completo con motivo `estado-inicial`.
+- Cada aprobacion de lote envia el estado completo a todos con motivo `lote-publicado`.
+- Sin token o con token invalido el handshake responde `401`.
+
+### 3.23 POST /api/v1/tiempo-real/emisiones-prueba
+
+- Rol: Administrador.
+- Solo responde si `TiempoReal:EmisionPruebaHabilitada` es `true` (por defecto `false`; `true` en Development). Si esta apagada: `404`.
+- Envia el estado actual a todos los clientes del hub con motivo `prueba`; no modifica datos ni la `secuencia`.
+- `202`: `{ "secuencia": 1794771796150, "generadoEn": "...", "entidades": 12 }`.
+- La usa `SIFTC.LoadTests`. Procedimiento: [PRUEBA_CARGA_TIEMPO_REAL.md](PRUEBA_CARGA_TIEMPO_REAL.md).
+
 ---
 
 ## 4. DTOs
@@ -740,6 +759,15 @@ curl "https://siftc.onrender.com/api/v1/exportar?tipo=ranking&formato=csv&sector
 | `ic` | decimal? | Ultimo IC. |
 | `variacion` | decimal? | Variacion absoluta. |
 | `variacionPct` | decimal? | Variacion porcentual. |
+
+### ActualizacionCotizacionesDto
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `secuencia` | long | Version de los datos: milisegundos Unix de la ultima publicacion aprobada (0 si no hay). Solo crece cuando cambian los datos. |
+| `motivo` | string | `estado-inicial`, `lote-publicado` o `prueba`. |
+| `generadoEn` | string ISO 8601 | Momento UTC en que el servidor armo el mensaje. |
+| `entidades` | `EntidadDto[]` | Estado completo del ticker, ordenado por codigo. |
 
 ### MetricaDto
 
@@ -792,6 +820,7 @@ Estas limitaciones son parte del contrato actual y deben considerarse antes de c
 - La lectura de matriz cruda y datos financieros detallados para Data Steward y Auditor no tiene endpoint implementado.
 - La auditoria minima esta en curso: `GET /api/v1/exportar` ya registra cada exportacion en `seguridad.auditorias` (Script-22); la consulta de auditoria y sus endpoints siguen pendientes.
 - El filtrado por sensibilidad campo a campo esta pendiente.
+- El hub `/hubs/cotizaciones` guarda las conexiones en memoria: funciona con una sola instancia de la API (el despliegue actual en Render). Escalar a varias instancias exige un backplane (Redis o Azure SignalR).
 - Las pruebas automatizadas actuales cubren validacion del IC; las pruebas por perfil de todos los endpoints deben integrarse en el repositorio de pruebas acordado.
 
 ---
