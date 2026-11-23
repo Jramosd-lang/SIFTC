@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using SIFTC.Application.Common.Interfaces.Integrations;
+using SIFTC.Application.UseCases.Linaje;
 using SIFTC.Application.UseCases.Matriz;
 using SIFTC.Application.UseCases.Ranking;
 using SIFTC.Domain.Common;
@@ -116,6 +117,83 @@ public sealed class PythonBackendClient(HttpClient httpClient, IConfiguration co
             return FalloDependencia<ValidacionMatrizResponse>("matriz.invalid_response", "El microservicio de validación devolvió una respuesta inválida.");
         }
     }
+
+    public async Task<Result<LinajeResponseDto>> GetLinajeAsync(
+        Guid idValor,
+        string? authorization,
+        CancellationToken cancellationToken = default)
+    {
+        var url = $"linaje/{idValor}";
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AgregarAutorizacion(request, authorization);
+            using var response = await httpClient.SendAsync(request, cancellationToken);
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return Result.Failure<LinajeResponseDto>(
+                    new Error("linaje.not_found", "No se encontró el linaje para el valor indicado.", ErrorType.NotFound));
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return FalloDependencia<LinajeResponseDto>(
+                    "linaje.upstream_error",
+                    "El microservicio de linaje no está disponible.");
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var raw = JsonSerializer.Deserialize<LinajeRawResponse>(body, JsonOptions);
+
+            if (raw is null)
+            {
+                return FalloDependencia<LinajeResponseDto>(
+                    "linaje.invalid_response",
+                    "El microservicio de linaje devolvió una respuesta inválida.");
+            }
+
+            var dto = new LinajeResponseDto(
+                raw.ValorId,
+                raw.Linaje.Select(n => new NodoLinajeDto(
+                    n.Identificador,
+                    n.Tipo,
+                    n.Fecha,
+                    n.Proceso)).ToList());
+
+            return Result.Success(dto);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return FalloDependencia<LinajeResponseDto>(
+                "linaje.timeout",
+                "El microservicio de linaje no respondió a tiempo.");
+        }
+        catch (HttpRequestException)
+        {
+            return FalloDependencia<LinajeResponseDto>(
+                "linaje.unreachable",
+                "No fue posible comunicarse con el microservicio de linaje.");
+        }
+        catch (JsonException)
+        {
+            return FalloDependencia<LinajeResponseDto>(
+                "linaje.invalid_response",
+                "El microservicio de linaje devolvió una respuesta inválida.");
+        }
+    }
+
+    // Raw DTOs internos para deserializar la respuesta del FastAPI
+    private sealed record LinajeRawResponse(
+        [property: System.Text.Json.Serialization.JsonPropertyName("valor_id")] string ValorId,
+        [property: System.Text.Json.Serialization.JsonPropertyName("linaje")] IReadOnlyList<NodoLinajeRaw> Linaje);
+
+    private sealed record NodoLinajeRaw(
+        [property: System.Text.Json.Serialization.JsonPropertyName("identificador")] string Identificador,
+        [property: System.Text.Json.Serialization.JsonPropertyName("tipo")] string Tipo,
+        [property: System.Text.Json.Serialization.JsonPropertyName("fecha")] DateTimeOffset Fecha,
+        [property: System.Text.Json.Serialization.JsonPropertyName("proceso")] string Proceso);
 
     private static string ConstruirUrlRanking(RankingQuery query)
     {

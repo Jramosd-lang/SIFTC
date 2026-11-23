@@ -48,4 +48,11 @@ public static class RolesSistema
 
     // Matriz financiera cruda (Confidencial). Según la matriz: Data Steward y Auditor leen.
     public const string MatrizCrudaLectura = DataSteward + "," + Auditor;
+
+    // HU-BE-10: consulta de linaje. Auditor, Admin, Data Steward y Analista.
+    public const string LinajeConsulta =
+        Administrador + "," +
+        DataSteward + "," +
+        AnalistaFinanciero + "," +
+        Auditor;
 }
