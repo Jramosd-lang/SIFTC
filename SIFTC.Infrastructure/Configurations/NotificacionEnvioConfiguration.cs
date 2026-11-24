@@ -13,6 +13,7 @@ public sealed class NotificacionEnvioConfiguration : IEntityTypeConfiguration<No
         builder.Property(e => e.IdEnvio).HasColumnName("id_envio").HasDefaultValueSql("gen_random_uuid()");
         builder.Property(e => e.IdUsuario).HasColumnName("id_usuario").IsRequired();
         builder.Property(e => e.IdRegla).HasColumnName("id_regla");
+        builder.Property(e => e.IdEntidad).HasColumnName("id_entidad");
         builder.Property(e => e.Canal).HasColumnName("canal").HasMaxLength(10).IsRequired();
         builder.Property(e => e.Asunto).HasColumnName("asunto").HasMaxLength(200).IsRequired();
         builder.Property(e => e.Cuerpo).HasColumnName("cuerpo").IsRequired();

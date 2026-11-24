@@ -28,9 +28,16 @@ como dueño de los objetos, después de Script-22). **Ya aplicado en local y en 
 - **Correo real verificado** con SMTP de Gmail (`alza.notificaciones@gmail.com`, remitente
   `ALZA`): un evento encoló el aviso y salió a un buzón real en **3,9 s** (§7, CA1).
 
-**Pendiente de quien tenga la consola Firebase / Render:**
-- `Firebase__CredentialsJson` (§1.6/§4) → sin esto FCM no envía (el correo ya funciona).
-- Push web: clave VAPID (§1.3) y `google-services.json` (§1.4) cuando el front/móvil los pidan.
+**Proyecto Firebase oficial: `siftc-58a7d`** (el que creó Valentina; la app Android usa su
+`google-services.json`). El proyecto `siftc-notificaciones` fue una prueba temporal y **ya no
+se usa**: no copiar su configuración. El backend debe usar la cuenta de servicio de
+`siftc-58a7d`, el mismo proyecto de la app, o FCM rechaza los tokens.
+
+**Pendiente:**
+- `Firebase__CredentialsJson` (§1.6/§4) con la cuenta de servicio de `siftc-58a7d`: cargada
+  en Render; falta verificar un push real (§7, CA1).
+- Un token FCM real de la app Android para esa prueba.
+- Push web (si aplica): clave VAPID (§1.3) y `firebaseConfig` del proyecto `siftc-58a7d`.
 
 Sin esas credenciales la API **arranca igual**: cada envío queda en la cola como
 `fallido` con `ultimoError = "Firebase no configurado..."`, que es justamente la
@@ -57,7 +64,7 @@ evidencia del CA3.
 ### 1.1 Crear el proyecto
 
 1. <https://console.firebase.google.com> → **Crear proyecto**.
-2. Nombre: `siftc-notificaciones` → Continuar.
+2. Nombre del proyecto: el oficial es `siftc-58a7d` (ya creado por Valentina; estos pasos son solo de referencia) → Continuar.
 3. Google Analytics: desactivar (o asociar si ya tienen cuenta) → **Crear proyecto** → Continuar.
 
 ### 1.2 Registrar la app Web (PWA)
@@ -111,19 +118,10 @@ evidencia del CA3.
 
 ## 2. Frontend (PWA)
 
-### 2.0 Configuración real del proyecto (ya creada)
+### 2.0 Configuración del proyecto
 
-```ts
-// firebaseConfig — proyecto: siftc-notificaciones
-export const firebaseConfig = {
-  apiKey: "AIzaSyBFmcJOVDM1mdKCnMi69k4tb-VJYJghU2Y",
-  authDomain: "siftc-notificaciones.firebaseapp.com",
-  projectId: "siftc-notificaciones",
-  storageBucket: "siftc-notificaciones.firebasestorage.app",
-  messagingSenderId: "768771204385",
-  appId: "1:768771204385:web:c05f6b413b6af674404a60"
-};
-```
+El proyecto es **`siftc-58a7d`**. Su `firebaseConfig` web se copia de la consola
+(Configuración del proyecto → *Tus apps* → app Web); no se documenta aquí el de otro proyecto.
 
 > `apiKey` es **público por diseño** (no es un secreto): va en el código del frontend.
 > Lo que sí es secreto: la cuenta de servicio (§1.6) y la clave privada VAPID.
@@ -247,6 +245,22 @@ Reglas de negocio:
 - Cada intento deja un evento en `seguridad.auditorias` con
   `accion = notificacion.enviada | notificacion.reintento | notificacion.fallida`.
 - El token FCM nunca se devuelve en las respuestas.
+
+---
+
+### Datos del push (`data`) — HU-MO-05 CA2
+
+Cada push de una entidad lleva, además de `notification.title/body`, un bloque `data`
+(todos los valores son strings, como exige FCM):
+
+```json
+{ "tipo": "variacion_entidad", "idEntidad": "0197c1a2-...-uuid" }
+```
+
+La app lo lee en `message.data` al tocar el aviso (app abierta, en segundo plano o cerrada)
+y navega a la ficha de esa entidad (`GET /api/v1/entidades/{idEntidad}`). Si el aviso no
+viene de una entidad, `data` no se envía. Requiere **`database/Script-27-notificaciones-entidad.sql`**
+(columna `seguridad.notificaciones_envios.id_entidad`, idempotente, ejecutar después del Script-25).
 
 ---
 

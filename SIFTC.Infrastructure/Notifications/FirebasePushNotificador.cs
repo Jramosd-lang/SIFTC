@@ -56,6 +56,7 @@ public sealed class FirebasePushNotificador : IPushNotificador
         string tokenFcm,
         string asunto,
         string cuerpo,
+        IReadOnlyDictionary<string, string>? data,
         CancellationToken cancellationToken = default)
     {
         if (_mensajeria is null)
@@ -70,6 +71,8 @@ public sealed class FirebasePushNotificador : IPushNotificador
             Token = tokenFcm,
 #pragma warning restore CS0618
             Notification = new Notification { Title = asunto, Body = cuerpo },
+            // La app lee estos datos (message.data) al tocar el aviso, p. ej. idEntidad.
+            Data = data is { Count: > 0 } ? new Dictionary<string, string>(data) : null,
             // CA1: prioridad alta para que el dispositivo lo reciba de inmediato.
             Android = new AndroidConfig { Priority = Priority.High }
         };

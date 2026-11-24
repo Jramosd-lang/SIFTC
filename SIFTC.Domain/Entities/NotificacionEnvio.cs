@@ -16,6 +16,9 @@ public sealed class NotificacionEnvio
 
     public Guid? IdRegla { get; private set; }
 
+    /// <summary>Entidad que originó el aviso; viaja en el push para abrir su ficha (HU-MO-05 CA2).</summary>
+    public Guid? IdEntidad { get; private set; }
+
     /// <summary>correo o push (una regla 'ambos' genera dos filas).</summary>
     public string Canal { get; private set; } = null!;
 
@@ -46,7 +49,8 @@ public sealed class NotificacionEnvio
         string canal,
         string asunto,
         string cuerpo,
-        int maxIntentos)
+        int maxIntentos,
+        Guid? idEntidad)
     {
         IdEnvio = Guid.CreateVersion7();
         IdUsuario = idUsuario;
@@ -54,6 +58,7 @@ public sealed class NotificacionEnvio
         Canal = canal;
         Asunto = asunto;
         Cuerpo = cuerpo;
+        IdEntidad = idEntidad;
         Estado = "pendiente";
         MaxIntentos = maxIntentos;
         FechaCreacion = DateTimeOffset.UtcNow;
@@ -65,7 +70,8 @@ public sealed class NotificacionEnvio
         string? canal,
         string? asunto,
         string? cuerpo,
-        int maxIntentos = MaximoIntentosPorDefecto)
+        int maxIntentos = MaximoIntentosPorDefecto,
+        Guid? idEntidad = null)
     {
         if (idUsuario == Guid.Empty)
         {
@@ -105,7 +111,8 @@ public sealed class NotificacionEnvio
             canal,
             asunto[..Math.Min(asunto.Length, 200)],
             cuerpo,
-            maxIntentos));
+            maxIntentos,
+            idEntidad == Guid.Empty ? null : idEntidad));
     }
 
     public void MarcarEnviado()

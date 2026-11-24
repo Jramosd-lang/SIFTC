@@ -13,10 +13,12 @@ public interface ICorreoNotificador
 /// <summary>Envío push por Firebase Cloud Messaging (FCM v1).</summary>
 public interface IPushNotificador
 {
+    /// <param name="data">Pares clave/valor (FCM exige strings) que la app lee al tocar el aviso; puede ser null.</param>
     Task EnviarAsync(
         string tokenFcm,
         string asunto,
         string cuerpo,
+        IReadOnlyDictionary<string, string>? data,
         CancellationToken cancellationToken = default);
 }
 

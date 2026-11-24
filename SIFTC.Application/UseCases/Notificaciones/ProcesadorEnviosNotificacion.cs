@@ -98,12 +98,13 @@ public sealed class ProcesadorEnviosNotificacion(
         }
 
         var enviados = 0;
+        var data = ConstruirDatosPush(envio);
 
         foreach (var token in tokens)
         {
             try
             {
-                await push.EnviarAsync(token.TokenFcm, envio.Asunto, envio.Cuerpo, cancellationToken);
+                await push.EnviarAsync(token.TokenFcm, envio.Asunto, envio.Cuerpo, data, cancellationToken);
                 enviados++;
                 await repositorio.MarcarTokenUsoAsync(token.IdToken, cancellationToken);
             }
@@ -118,6 +119,23 @@ public sealed class ProcesadorEnviosNotificacion(
         {
             throw new InvalidOperationException("Todos los tokens push del usuario son inválidos.");
         }
+    }
+
+    /// <summary>
+    /// Datos que la app recibe al tocar el aviso (HU-MO-05 CA2: abrir la ficha de la entidad).
+    /// </summary>
+    private static IReadOnlyDictionary<string, string>? ConstruirDatosPush(NotificacionEnvio envio)
+    {
+        if (envio.IdEntidad is null)
+        {
+            return null;
+        }
+
+        return new Dictionary<string, string>
+        {
+            ["tipo"] = "variacion_entidad",
+            ["idEntidad"] = envio.IdEntidad.Value.ToString()
+        };
     }
 
     private async Task AuditarAsync(

@@ -232,7 +232,8 @@ public sealed class NotificacionRepository(ApplicationDbContext dbContext) : INo
                 e.UltimoError,
                 e.FechaCreacion,
                 e.FechaUltimoIntento,
-                e.FechaEnvio))
+                e.FechaEnvio,
+                e.IdEntidad))
             .ToListAsync(cancellationToken);
     }
 

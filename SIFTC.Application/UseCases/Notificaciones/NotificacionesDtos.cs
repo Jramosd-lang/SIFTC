@@ -28,7 +28,8 @@ public sealed record NotificacionEnvioDto(
     string? UltimoError,
     DateTimeOffset FechaCreacion,
     DateTimeOffset? FechaUltimoIntento,
-    DateTimeOffset? FechaEnvio);
+    DateTimeOffset? FechaEnvio,
+    Guid? IdEntidad);
 
 /// <summary>Evento relevante que dispara la evaluación de reglas (CA1/CA2).</summary>
 public sealed record EventoNotificacionDto(

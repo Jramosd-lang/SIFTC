@@ -279,6 +279,7 @@ public sealed class NotificacionHandlerTests
         Assert.Equal(2, encolados!.Count(e => e.Canal == "push"));
         Assert.Single(encolados!, e => e.Canal == "correo");
         Assert.All(encolados!, e => Assert.Contains("ACME", e.Cuerpo));
+        Assert.All(encolados!, e => Assert.Equal(Entidad, e.IdEntidad));
     }
 
     [Fact]
@@ -346,10 +347,70 @@ public sealed class NotificacionHandlerTests
 
         Assert.Equal("enviado", envio.Estado);
         _push.Verify(
-            p => p.EnviarAsync("token-123", envio.Asunto, envio.Cuerpo, It.IsAny<CancellationToken>()),
+            p => p.EnviarAsync("token-123", envio.Asunto, envio.Cuerpo, It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()),
             Times.Once);
         _repositorio.Verify(
             r => r.MarcarTokenUsoAsync(token.IdToken, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task CA2_push_con_entidad_envia_idEntidad_en_data()
+    {
+        var envio = NotificacionEnvio.Crear(
+            Usuario,
+            null,
+            "push",
+            "Cambio relevante",
+            "La entidad cambió.",
+            idEntidad: Entidad).Value;
+        var token = NotificacionToken.Crear(Usuario, "android", "token-android").Value;
+
+        _repositorio
+            .Setup(r => r.TomarPendientesAsync(It.IsAny<int>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([envio]);
+        _repositorio
+            .Setup(r => r.ObtenerTokensActivosAsync(Usuario, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([token]);
+
+        await CrearProcesador().ProcesarPendientesAsync();
+
+        Assert.Equal("enviado", envio.Estado);
+        _push.Verify(
+            p => p.EnviarAsync(
+                "token-android",
+                envio.Asunto,
+                envio.Cuerpo,
+                It.Is<IReadOnlyDictionary<string, string>?>(d =>
+                    d != null
+                    && d["idEntidad"] == Entidad.ToString()
+                    && d["tipo"] == "variacion_entidad"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task CA2_push_sin_entidad_no_envia_data()
+    {
+        var envio = Envio("push");
+        var token = NotificacionToken.Crear(Usuario, "android", "token-android").Value;
+
+        _repositorio
+            .Setup(r => r.TomarPendientesAsync(It.IsAny<int>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([envio]);
+        _repositorio
+            .Setup(r => r.ObtenerTokensActivosAsync(Usuario, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([token]);
+
+        await CrearProcesador().ProcesarPendientesAsync();
+
+        _push.Verify(
+            p => p.EnviarAsync(
+                "token-android",
+                envio.Asunto,
+                envio.Cuerpo,
+                null,
+                It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -424,7 +485,7 @@ public sealed class NotificacionHandlerTests
             .Setup(r => r.ObtenerTokensActivosAsync(Usuario, It.IsAny<CancellationToken>()))
             .ReturnsAsync([token]);
         _push
-            .Setup(p => p.EnviarAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Setup(p => p.EnviarAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new TokenPushInvalidoException("UNREGISTERED"));
 
         await CrearProcesador().ProcesarPendientesAsync();

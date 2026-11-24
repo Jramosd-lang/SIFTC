@@ -49,7 +49,8 @@ public sealed class GeneradorNotificaciones(INotificacionRepository repositorio)
                         regla.IdRegla,
                         canal,
                         asunto,
-                        cuerpo);
+                        cuerpo,
+                        idEntidad: evento.IdEntidad);
 
                     if (envio.IsSuccess)
                     {

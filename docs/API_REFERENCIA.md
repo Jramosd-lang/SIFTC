@@ -1157,6 +1157,7 @@ El valor del token FCM nunca se devuelve.
 | `fechaCreacion` | datetime | Cuando entro a la cola. |
 | `fechaUltimoIntento` | datetime o null | Ultimo intento de envio. |
 | `fechaEnvio` | datetime o null | Cuando se envio correctamente. |
+| `idEntidad` | UUID o null | Entidad que origino el aviso (la misma que viaja en el push). |
 
 ### RegistrarEventoResponseDto (POST /api/v1/notificaciones/eventos)
 
