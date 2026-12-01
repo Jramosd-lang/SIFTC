@@ -1,16 +1,21 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using SIFTC.Application.Common.Interfaces.Integrations;
+using SIFTC.Application.UseCases.Linaje;
 using SIFTC.Application.UseCases.Matriz;
 using SIFTC.Application.UseCases.Ranking;
 using SIFTC.Domain.Common;
 
 namespace SIFTC.Infrastructure.Integrations;
 
-public sealed class PythonBackendClient(HttpClient httpClient) : IPythonBackendClient
+public sealed class PythonBackendClient(HttpClient httpClient, IConfiguration configuration) : IPythonBackendClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    // Token de servicio para el microservicio de Python. Si está configurado, reemplaza el token del usuario.
+    private readonly string? _tokenServicio = configuration["PythonBackend:ServiceToken"];
 
     public async Task<Result<RankingResponseDto>> GetRankingAsync(
         RankingQuery query,
@@ -113,6 +118,83 @@ public sealed class PythonBackendClient(HttpClient httpClient) : IPythonBackendC
         }
     }
 
+    public async Task<Result<LinajeResponseDto>> GetLinajeAsync(
+        Guid idValor,
+        string? authorization,
+        CancellationToken cancellationToken = default)
+    {
+        var url = $"linaje/{idValor}";
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AgregarAutorizacion(request, authorization);
+            using var response = await httpClient.SendAsync(request, cancellationToken);
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return Result.Failure<LinajeResponseDto>(
+                    new Error("linaje.not_found", "No se encontró el linaje para el valor indicado.", ErrorType.NotFound));
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return FalloDependencia<LinajeResponseDto>(
+                    "linaje.upstream_error",
+                    "El microservicio de linaje no está disponible.");
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var raw = JsonSerializer.Deserialize<LinajeRawResponse>(body, JsonOptions);
+
+            if (raw is null)
+            {
+                return FalloDependencia<LinajeResponseDto>(
+                    "linaje.invalid_response",
+                    "El microservicio de linaje devolvió una respuesta inválida.");
+            }
+
+            var dto = new LinajeResponseDto(
+                raw.ValorId,
+                raw.Linaje.Select(n => new NodoLinajeDto(
+                    n.Identificador,
+                    n.Tipo,
+                    n.Fecha,
+                    n.Proceso)).ToList());
+
+            return Result.Success(dto);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return FalloDependencia<LinajeResponseDto>(
+                "linaje.timeout",
+                "El microservicio de linaje no respondió a tiempo.");
+        }
+        catch (HttpRequestException)
+        {
+            return FalloDependencia<LinajeResponseDto>(
+                "linaje.unreachable",
+                "No fue posible comunicarse con el microservicio de linaje.");
+        }
+        catch (JsonException)
+        {
+            return FalloDependencia<LinajeResponseDto>(
+                "linaje.invalid_response",
+                "El microservicio de linaje devolvió una respuesta inválida.");
+        }
+    }
+
+    // Raw DTOs internos para deserializar la respuesta del FastAPI
+    private sealed record LinajeRawResponse(
+        [property: System.Text.Json.Serialization.JsonPropertyName("valor_id")] string ValorId,
+        [property: System.Text.Json.Serialization.JsonPropertyName("linaje")] IReadOnlyList<NodoLinajeRaw> Linaje);
+
+    private sealed record NodoLinajeRaw(
+        [property: System.Text.Json.Serialization.JsonPropertyName("identificador")] string Identificador,
+        [property: System.Text.Json.Serialization.JsonPropertyName("tipo")] string Tipo,
+        [property: System.Text.Json.Serialization.JsonPropertyName("fecha")] DateTimeOffset Fecha,
+        [property: System.Text.Json.Serialization.JsonPropertyName("proceso")] string Proceso);
+
     private static string ConstruirUrlRanking(RankingQuery query)
     {
         var parametros = new List<string>();
@@ -127,7 +209,7 @@ public sealed class PythonBackendClient(HttpClient httpClient) : IPythonBackendC
             parametros.Add($"dimension={Uri.EscapeDataString(query.Dimension)}");
         }
 
-        parametros.Add($"periodo={Uri.EscapeDataString(query.Periodo)}");
+        parametros.Add($"periodo={Uri.EscapeDataString(PeriodoPython(query.Periodo))}");
         parametros.Add($"orden={Uri.EscapeDataString(query.Orden)}");
         parametros.Add($"dir={Uri.EscapeDataString(query.Dir)}");
         parametros.Add($"limit={query.Limit}");
@@ -135,6 +217,15 @@ public sealed class PythonBackendClient(HttpClient httpClient) : IPythonBackendC
 
         return "api/v1/ranking?" + string.Join("&", parametros);
     }
+
+    // El microservicio FastAPI exige los valores en minúsculas: diario, mensual, trimestral.
+    private static string PeriodoPython(string periodo) => periodo.ToLowerInvariant() switch
+    {
+        "diaria" or "diario" => "diario",
+        "mensual" => "mensual",
+        "trimestral" => "trimestral",
+        _ => periodo.ToLowerInvariant()
+    };
 
     private static (string? Mensaje, IReadOnlyList<JsonElement> Errores) ParsearErrores(JsonElement root)
     {
@@ -170,8 +261,14 @@ public sealed class PythonBackendClient(HttpClient httpClient) : IPythonBackendC
         return ("El CSV contiene errores de validación.", []);
     }
 
-    private static void AgregarAutorizacion(HttpRequestMessage request, string? authorization)
+    private void AgregarAutorizacion(HttpRequestMessage request, string? authorization)
     {
+        if (!string.IsNullOrWhiteSpace(_tokenServicio))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _tokenServicio.Trim());
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(authorization))
         {
             request.Headers.TryAddWithoutValidation("Authorization", authorization.Trim());

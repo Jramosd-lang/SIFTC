@@ -225,6 +225,9 @@ Un rol sin permiso siempre recibe `403`, nunca `200` con arreglo vacio.
 | GET | `/openapi/v1.json` | Publico | Contrato OpenAPI. |
 | POST | `/api/v1/auth/login` | Publico | Login JWT. |
 | POST | `/api/v1/usuarios/registrar` | Administrador | Crear usuario. |
+| GET | `/api/v1/usuarios` | Administrador | Listar usuarios **activos** (el front no ve inactivos). |
+| PUT | `/api/v1/usuarios/{id}` | Administrador | Editar datos, rol y (opcional) contrasena. |
+| DELETE | `/api/v1/usuarios/{id}` | Administrador | Baja logica: `estado` pasa a `inactivo` (no borra la fila). |
 | GET | `/api/v1/entidades` | Todos | Listar entidades. |
 | GET | `/api/v1/entidades/{id}` | Todos | Obtener entidad. |
 | GET | `/api/v1/entidades/{id}/ohlc` | Todos | Serie OHLC. |
@@ -242,6 +245,16 @@ Un rol sin permiso siempre recibe `403`, nunca `200` con arreglo vacio.
 | GET | `/api/v1/ic/configuracion/versiones` | Administrador | Historial de versiones. |
 | POST | `/api/v1/ic/configuracion/versiones` | Administrador | Crear version. |
 | GET | `/api/v1/exportar` | Admin, Data Steward, Analista, Gerente, Auditor (ranking); los seis (serie) | Exportar ranking o serie a CSV. |
+| POST | `/api/v1/diccionario/cargar` | Administrador, Data Steward | Cargar `diccionario.csv` (reemplaza la tabla). |
+| GET | `/api/v1/diccionario` | Todos (filtro por clasificacion) | Buscar terminos del diccionario. |
+| GET | `/api/v1/diccionario/{codigo}` | Todos (filtro por clasificacion) | Ficha completa; `404` si no existe o no le corresponde. |
+| GET | `/api/v1/notificaciones/reglas` | Todos | Reglas de notificacion propias (CA2). |
+| POST | `/api/v1/notificaciones/reglas` | Todos | Crear regla propia (canal, entidad y umbral). |
+| DELETE | `/api/v1/notificaciones/reglas/{idRegla}` | Todos (dueno) | Desactivar una regla propia. |
+| POST | `/api/v1/notificaciones/tokens` | Todos | Registrar el token FCM del dispositivo. |
+| DELETE | `/api/v1/notificaciones/tokens/{token}` | Todos (dueno) | Dar de baja un token FCM propio. |
+| GET | `/api/v1/notificaciones/envios` | Todos (Admin ve todos) | Cola y log de envios (CA1/CA3). |
+| POST | `/api/v1/notificaciones/eventos` | Administrador, Analista | Registrar evento relevante y encolar avisos (ETL). |
 | WS | `/hubs/cotizaciones` | Todos | Hub SignalR del ticker en tiempo real (HU-BE-04). |
 | POST | `/api/v1/tiempo-real/emisiones-prueba` | Administrador | Emision de prueba para la prueba de carga; apagada por defecto. |
 
@@ -320,6 +333,8 @@ Errores:
 - `409`: correo ya registrado.
 - `403`: rol distinto de Administrador.
 - `400/422`: body invalido o datos incompletos.
+- Un usuario con `estado = inactivo` (baja logica) **no puede iniciar sesion**: recibe el
+  mismo `401` generico y el intento queda en la auditoria como `login.fallido`.
 
 ### 3.5 GET /api/v1/entidades
 
@@ -719,7 +734,287 @@ curl "https://siftc.onrender.com/api/v1/exportar?tipo=ranking&formato=csv&sector
   -o ranking.csv
 ```
 
-### 3.22 Hub SignalR /hubs/cotizaciones
+### 3.22 POST /api/v1/diccionario/cargar
+
+- HU-DD-08. Roles: **Administrador** y **Data Steward** (demas: `403`).
+- `multipart/form-data` con el archivo en el campo `file`.
+- Formato de `diccionario.csv` (seccion 2.1 de la HU): separador `;`, UTF-8, fila de
+  encabezado con las 8 columnas `codigo`, `tipo`, `nombre`, `definicion`, `sinonimos`,
+  `formula`, `unidad`, `clasificacion`. El orden no importa y las columnas de mas se ignoran.
+- El cargue **reemplaza el contenido completo** de `analitica.diccionario`: la tabla queda
+  igual al Excel de Frell. Si el archivo no es valido, se rechaza **sin modificar la tabla**.
+- `database/diccionario.csv` es el snapshot vigente del Excel real
+  (`Diccionario-SIFTC_Final.xlsx`): **123 filas** = 66 datos + 10 metricas + 47 terminos.
+  Mapeo aplicado:
+  - hoja **Diccionario** → `tipo=dato` (codigo = nombre tecnico, nombre = nombre de negocio,
+    definicion = descripcion, unidad = unidad salvo "No aplica").
+  - hoja **Glosario** → `tipo=metrica` cuando la formula trae codigo (`RNT-01`, `LIQ-01`,
+    `END-01`, `CRE-01`, `CAL-01`, ...) y `tipo=termino` con codigo `GLO-<slug>` en el resto.
+  - se excluye el termino marcado como **Reemplazado** y "Dato personal" queda
+    `Restringido` (Ley 1581 / RNF05).
+  - el Excel tiene 17 columnas fisicas (longitud, formato, nulabilidad, reglas, tabla y
+    columna); el endpoint conserva solo las 8 del CSV, el resto sigue en el Excel.
+- Valores admitidos: `tipo` = `dato`, `metrica`, `termino`; `clasificacion` = `Publico`,
+  `Interno`, `Confidencial`, `Restringido` (se normaliza a la forma canonica).
+- Respuesta `200`:
+
+```json
+{ "registros": 13 }
+```
+
+- Errores:
+  - `401`: sin token. `403`: rol distinto de Administrador / Data Steward.
+  - `422`: `diccionario.file.required` (sin archivo), `diccionario.csv.vacio`,
+    `diccionario.columnas.faltan` (faltan columnas del encabezado, enumera cuáles),
+    `diccionario.fila.invalida` (`Fila N: ...` con el motivo), `diccionario.codigo.duplicado`,
+    `diccionario.csv.ilegible`.
+  - `503`: `diccionario.carga.error` (fallo al reemplazar la tabla).
+
+```bash
+curl "https://siftc.onrender.com/api/v1/diccionario/cargar" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "file=@diccionario_prueba.csv;type=text/csv"
+```
+
+### 3.23 GET /api/v1/diccionario
+
+- HU-DD-08. Cualquier usuario con sesion (los seis roles).
+- Query:
+
+| Parametro | Tipo | Default | Descripcion |
+|---|---|---|---|
+| `buscar` | string | obligatorio | Texto a buscar en nombre, codigo o sinonimo. |
+| `tipo` | `dato`, `metrica`, `termino` | vacio | Filtro opcional por tipo. |
+
+- Busqueda sin distinguir mayusculas (`ILIKE` en PostgreSQL) sobre `nombre`, `codigo` y
+  `sinonimos`; devuelve como maximo **20** resultados ordenados por nombre.
+- Filtro por clasificacion de sensibilidad (seccion 2.4 de la HU):
+
+| Clasificacion | Roles que la ven |
+|---|---|
+| `Publico` | Los seis roles |
+| `Interno` | Los seis roles (cualquier usuario con sesion) |
+| `Confidencial` | Administrador, Data Steward, Analista financiero, Auditor |
+| `Restringido` | **Nadie** desde la API (nunca aparece) |
+
+- Respuesta `200` (arreglo):
+
+```json
+[
+  { "codigo": "RNT-01", "tipo": "metrica", "nombre": "ROE",
+    "definicion": "Rentabilidad sobre el patrimonio" },
+  { "codigo": "RNT-02", "tipo": "metrica", "nombre": "ROA",
+    "definicion": "Rentabilidad sobre los activos" }
+]
+```
+
+- Errores: `401` sin token; `422` `diccionario.buscar.required` o `diccionario.tipo.invalid`.
+- Rendimiento: menos de 2 s por busqueda (CA2; indice `ix_diccionario_nombre`).
+
+```bash
+curl "https://siftc.onrender.com/api/v1/diccionario?buscar=ROE&tipo=metrica" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### 3.24 GET /api/v1/diccionario/{codigo}
+
+- HU-DD-08. Cualquier usuario con sesion; la ficha se filtra por la misma tabla de la 3.23.
+- Respuesta `200` (`sinonimos` viaja como arreglo; `formula` y `unidad` en `null` si estan vacios):
+
+```json
+{
+  "codigo": "RNT-01",
+  "tipo": "metrica",
+  "nombre": "ROE",
+  "definicion": "Rentabilidad sobre el patrimonio",
+  "formula": "utilidad_neta / patrimonio",
+  "unidad": "%",
+  "sinonimos": ["rentabilidad del patrimonio"],
+  "clasificacion": "Interno"
+}
+```
+
+- Respuesta `404` cuando el codigo no existe **y** cuando el rol no puede ver la
+  clasificacion. Es el mismo `404` (mismo `code` `diccionario.no.encontrado` y mismo
+  mensaje) en ambos casos a proposito: asi nadie puede enumerar los terminos
+  Confidenciales o Restringidos que no le corresponden.
+
+```bash
+curl "https://siftc.onrender.com/api/v1/diccionario/RNT-01" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### 3.25 GET /api/v1/notificaciones/reglas
+
+- HU-AD-10 / HU-MO-05 (CA2). Cualquier usuario con sesion.
+- Devuelve **solo las reglas activas del usuario autenticado** (no hay endpoint para
+  consultar las reglas de otro usuario).
+- Respuesta `200` (arreglo):
+
+```json
+[
+  { "idRegla": "0199...", "canal": "correo",
+    "idEntidad": "4ebbf629-0d2d-46ef-b233-93421e13eaee",
+    "umbral": 2.5, "activa": true, "fechaCreacion": "2026-11-16T23:10:00+00:00" },
+  { "idRegla": "0199...", "canal": "ambos", "idEntidad": null,
+    "umbral": null, "activa": true, "fechaCreacion": "2026-11-16T23:11:00+00:00" }
+]
+```
+
+- `idEntidad: null` = todas las entidades. `umbral: null` = cualquier cambio.
+
+### 3.26 POST /api/v1/notificaciones/reglas
+
+- HU-AD-10 / HU-MO-05 (CA2). Cualquier usuario con sesion.
+- Cuerpo:
+
+```json
+{ "canal": "ambos", "idEntidad": "4ebbf629-0d2d-46ef-b233-93421e13eaee", "umbral": 2.5 }
+```
+
+| Campo | Tipo | Obligatorio | Descripcion |
+|---|---|---|---|
+| `canal` | `correo`, `push`, `ambos` | si | Canal del aviso. `ambos` encola dos envios. |
+| `idEntidad` | UUID o null | no | `null` = todas las entidades. |
+| `umbral` | decimal o null | no | Variacion minima en % (valor absoluto). `null` = cualquier cambio. |
+
+- Respuesta `200` con la regla creada (`NotificacionReglaDto`).
+- Una regla repetida (mismo usuario, canal y entidad) devuelve `409`
+  `notificacion.regla.duplicada`. Si la regla estaba **desactivada**, se reactiva con el
+  umbral nuevo y devuelve `200`.
+- Errores: `401`; `422` `notificacion.canal.invalid`, `notificacion.umbral.invalid`,
+  `notificacion.entidad.no.existe`; `409` `notificacion.regla.duplicada`.
+
+### 3.27 DELETE /api/v1/notificaciones/reglas/{idRegla}
+
+- HU-AD-10 / HU-MO-05 (CA2). Desactiva (borrado logico) la regla propia.
+- Respuesta `200` sin cuerpo. Regla inexistente o de otro usuario: `404`
+  `notificacion.regla.no.encontrada` (no se filtra informacion).
+
+### 3.28 POST /api/v1/notificaciones/tokens
+
+- Registra el token FCM que entrega el frontend o la app movil.
+- Cuerpo: `{ "plataforma": "web", "token": "<token FCM>" }` (`plataforma` = `web`,
+  `android` o `ios`).
+- El token es unico: si ya existia, se reasigna al usuario autenticado (cambio de sesion).
+- Respuesta `200` con `NotificacionTokenDto`; **nunca devuelve el valor del token**.
+- Errores: `401`; `422` `notificacion.token.plataforma.invalid`, `notificacion.token.required`.
+
+### 3.29 DELETE /api/v1/notificaciones/tokens/{token}
+
+- Da de baja (borrado fisico) un token propio.
+- Respuesta `200`. Si no existe o es de otro usuario: `404` `notificacion.token.no.encontrado`.
+
+### 3.30 GET /api/v1/notificaciones/envios
+
+- HU-AD-10 / HU-MO-05 (CA1 y CA3). El **Administrador ve todos** los envios; los demas
+  roles solo los propios.
+- Query:
+
+| Parametro | Tipo | Default | Descripcion |
+|---|---|---|---|
+| `estado` | `pendiente`, `enviado`, `fallido` | vacio | Filtro opcional. |
+| `limite` | int 1..200 | 50 | Maximo de filas. |
+
+- Respuesta `200` (arreglo de `NotificacionEnvioDto`, mas reciente primero). Con
+  `fechaCreacion` y `fechaEnvio` se verifica el CA1 (envio en menos de 1 minuto).
+- Errores: `401`; `422` `notificacion.envio.estado.invalid`,
+  `notificacion.envio.limite.invalid`.
+
+```bash
+curl "https://siftc.onrender.com/api/v1/notificaciones/envios?estado=fallido&limite=20" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### 3.31 POST /api/v1/notificaciones/eventos
+
+- HU-AD-10 / HU-MO-05 (CA1 y CA2). Roles: **Administrador** y **Analista financiero**.
+  Es el punto de entrada para el ETL/backend cuando hay un evento relevante.
+- Cuerpo: `{ "idEntidad": "uuid", "variacionPct": 3.5, "nombreEntidad": "opcional" }`.
+- Evalua las reglas activas de todos los usuarios y encola los envios que cumplan
+  entidad y umbral. Una regla `ambos` genera dos filas (correo y push).
+- Respuesta `200`:
+
+```json
+{ "encolados": 2 }
+```
+
+- El worker en background envia la cola cada `Notificaciones:IntervaloSegundos`
+  (10 s por defecto); si el envio falla, reintenta cada `ReintentoSegundos` (30 s) hasta
+  3 intentos y deja el fallo en `seguridad.auditorias` (CA3).
+- Errores: `401`; `403`; `422` `notificacion.evento.entidad.required`,
+  `notificacion.entidad.no.existe`.
+
+### 3.32 GET /api/v1/usuarios
+
+- Roles: **Administrador**.
+- Devuelve **solo los usuarios con `estado = activo`**, ordenados por primer apellido y
+  nombre. Las bajas logicas (`inactivo`) no aparecen: el front nunca las recibe.
+- Respuesta `200` (arreglo de `UsuarioDto`):
+
+```json
+[
+  {
+    "idUsuario": "01a1e716-87a8-739b-a9d8-1ff8b74d6b35",
+    "email": "gerente@siftc.local",
+    "primerNombre": "Ana",
+    "segundoNombre": null,
+    "primerApellido": "Perez",
+    "segundoApellido": null,
+    "idRol": "c43ddacf-b545-4190-b051-c8172e3026f0",
+    "rol": "Gerente / Directivo",
+    "estado": "activo"
+  }
+]
+```
+
+- Nunca incluye `passwordHash`.
+- Errores: `401` sin token; `403` rol distinto de Administrador.
+
+### 3.33 PUT /api/v1/usuarios/{id}
+
+- Roles: **Administrador**.
+- Edita los datos del usuario. El `id` va en la ruta; el cuerpo reemplaza los datos
+  editables:
+  
+```json
+{
+  "email": "nuevo.correo@siftc.local",
+  "primerNombre": "Ana",
+  "segundoNombre": "Maria",
+  "primerApellido": "Perez",
+  "segundoApellido": "Gomez",
+  "idRol": "c43ddacf-b545-4190-b051-c8172e3026f0",
+  "password": "NuevaClave123*"
+}
+```
+
+- `password` es **opcional**: si se omite o llega vacio, la contrasena actual se conserva.
+- El correo se normaliza a minusculas y debe seguir siendo unico.
+- `idRol` debe existir en `seguridad.roles`.
+- Respuesta `200`: el `UsuarioDto` actualizado (sin `passwordHash`).
+- Errores:
+  - `404`: `usuario.no.encontrado`.
+  - `409`: `usuario.duplicado` (el correo ya es de otro usuario).
+  - `422`: datos invalidos, `usuario.rol.invalido`, `usuario.email.required`,
+    `usuario.nombre.required`, `usuario.rol.required`.
+- La edicion queda en auditoria como `usuario.actualizado`.
+
+### 3.34 DELETE /api/v1/usuarios/{id}
+
+- Roles: **Administrador**.
+- **Baja logica**: no borra la fila. Cambia `estado` a `inactivo`, de modo que el usuario
+  desaparece de `GET /api/v1/usuarios`, no puede iniciar sesion, pero conserva sus reglas,
+  tokens, envios y auditoria.
+- Es **idempotente**: repetir la baja de un usuario ya inactivo responde `200`.
+- Respuesta `200`: sin cuerpo.
+- Errores:
+  - `404`: `usuario.no.encontrado`.
+  - `409`: `usuario.ultimo.administrador` (no se puede dejar el sistema sin administradores
+    activos).
+  - `422`: `usuario.autoeliminar` (un administrador no puede desactivarse a si mismo).
+- La baja queda en auditoria como `usuario.desactivado`.
+### 3.35 Hub SignalR /hubs/cotizaciones
 
 - HU-BE-04. Guia completa para el frontend: [TIEMPO_REAL_COTIZACIONES.md](TIEMPO_REAL_COTIZACIONES.md).
 - Autenticado, los seis roles. El JWT va en `?access_token=` (el cliente SignalR lo agrega con `accessTokenFactory`).
@@ -728,7 +1023,7 @@ curl "https://siftc.onrender.com/api/v1/exportar?tipo=ranking&formato=csv&sector
 - Cada aprobacion de lote envia el estado completo a todos con motivo `lote-publicado`.
 - Sin token o con token invalido el handshake responde `401`.
 
-### 3.23 POST /api/v1/tiempo-real/emisiones-prueba
+### 3.36 POST /api/v1/tiempo-real/emisiones-prueba
 
 - Rol: Administrador.
 - Solo responde si `TiempoReal:EmisionPruebaHabilitada` es `true` (por defecto `false`; `true` en Development). Si esta apagada: `404`.
@@ -806,6 +1101,97 @@ Ver ejemplo de `/api/v1/aprobaciones`.
 
 Ver ejemplo de `/api/v1/ic/configuracion`.
 
+### DiccionarioResultadoDto (item de GET /api/v1/diccionario)
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `codigo` | string | `RNT-01`, `utilidad_neta`, `GLO-IC-INDICE-DE-COMPETITIVIDAD`. |
+| `tipo` | `dato`, `metrica`, `termino` | Tipo de fila. |
+| `nombre` | string | Nombre o termino. |
+| `definicion` | string | Definicion corta. |
+
+### DiccionarioFichaDto (GET /api/v1/diccionario/{codigo})
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `codigo` | string | Llave primaria de la ficha. |
+| `tipo` | `dato`, `metrica`, `termino` | Tipo de fila. |
+| `nombre` | string | Nombre o termino. |
+| `definicion` | string | Definicion completa. |
+| `formula` | string o null | Solo metricas. |
+| `unidad` | string o null | Solo metricas. |
+| `sinonimos` | string[] | Sinonimos partidos por coma (vacio si no hay). |
+| `clasificacion` | `Publico`, `Interno`, `Confidencial`, `Restringido` | Sensibilidad (HU-DD-06). |
+
+### CargaDiccionarioResponseDto (POST /api/v1/diccionario/cargar)
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `registros` | int | Filas insertadas (el total del archivo valido). |
+
+Ejemplos de CSV: `database/diccionario.csv` (snapshot real del Excel, 123 filas),
+`docs/ejemplos/diccionario_prueba.csv` (13 filas, formato exacto) y
+`docs/ejemplos/diccionario_columnas_faltantes.csv` (rechazado con `422`).
+
+### UsuarioDto (GET /api/v1/usuarios y PUT /api/v1/usuarios/{id})
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `idUsuario` | UUID | Identificador del usuario. |
+| `email` | string | Correo de login (minusculas). |
+| `primerNombre` | string | Primer nombre. |
+| `segundoNombre` | string o null | Segundo nombre. |
+| `primerApellido` | string | Primer apellido. |
+| `segundoApellido` | string o null | Segundo apellido. |
+| `idRol` | UUID | Rol asignado. |
+| `rol` | string | Nombre del rol (`Administrador`, `Gerente / Directivo`, ...). |
+| `estado` | `activo` o `inactivo` | En el listado siempre es `activo`. |
+
+### NotificacionReglaDto (GET/POST /api/v1/notificaciones/reglas)
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `idRegla` | UUID | Identificador de la regla. |
+| `canal` | `correo`, `push`, `ambos` | Canal del aviso. |
+| `idEntidad` | UUID o null | `null` = todas las entidades. |
+| `umbral` | decimal o null | Variacion minima en %; `null` = cualquier cambio. |
+| `activa` | bool | Las desactivadas no se devuelven. |
+| `fechaCreacion` | datetime | Alta de la regla. |
+
+### NotificacionTokenDto (POST /api/v1/notificaciones/tokens)
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `idToken` | UUID | Identificador interno. |
+| `plataforma` | `web`, `android`, `ios` | Origen del token. |
+| `activo` | bool | Estado del token. |
+| `fechaRegistro` | datetime | Alta del token. |
+
+El valor del token FCM nunca se devuelve.
+
+### NotificacionEnvioDto (GET /api/v1/notificaciones/envios)
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `idEnvio` | UUID | Identificador del envio. |
+| `idRegla` | UUID o null | Regla que lo genero. |
+| `canal` | `correo`, `push` | Canal concreto del envio. |
+| `asunto` | string | Asunto del correo o titulo del push. |
+| `estado` | `pendiente`, `enviado`, `fallido` | Estado en la cola. |
+| `intentos` | int | Intentos realizados. |
+| `maxIntentos` | int | Tope de reintentos (3). |
+| `ultimoError` | string o null | Ultimo error registrado (CA3). |
+| `fechaCreacion` | datetime | Cuando entro a la cola. |
+| `fechaUltimoIntento` | datetime o null | Ultimo intento de envio. |
+| `fechaEnvio` | datetime o null | Cuando se envio correctamente. |
+| `idEntidad` | UUID o null | Entidad que origino el aviso (la misma que viaja en el push). |
+
+### RegistrarEventoResponseDto (POST /api/v1/notificaciones/eventos)
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `encolados` | int | Filas de envio creadas por el evento. |
+
 ---
 
 ## 5. Estado actual y limitaciones conocidas
@@ -820,6 +1206,10 @@ Estas limitaciones son parte del contrato actual y deben considerarse antes de c
 - La lectura de matriz cruda y datos financieros detallados para Data Steward y Auditor no tiene endpoint implementado.
 - La auditoria minima esta en curso: `GET /api/v1/exportar` ya registra cada exportacion en `seguridad.auditorias` (Script-22); la consulta de auditoria y sus endpoints siguen pendientes.
 - El filtrado por sensibilidad campo a campo esta pendiente.
+- Las notificaciones (HU-AD-10 / HU-MO-05) arrancan sin credenciales: si no se definen
+  `Smtp__*` y `Firebase__CredentialsJson`, los envios quedan en la cola como `fallido`
+  con el error correspondiente (CA3), no se simula el exito. La entrega real se valida
+  cuando el equipo aporta las credenciales (ver `docs/NOTIFICACIONES.md`).
 - El hub `/hubs/cotizaciones` guarda las conexiones en memoria: funciona con una sola instancia de la API (el despliegue actual en Render). Escalar a varias instancias exige un backplane (Redis o Azure SignalR).
 - Las pruebas automatizadas actuales cubren validacion del IC; las pruebas por perfil de todos los endpoints deben integrarse en el repositorio de pruebas acordado.
 
